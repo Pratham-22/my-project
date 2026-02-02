@@ -1,0 +1,32 @@
+# Env and secrets - never in image
+.env
+.env.*
+!.env.example
+
+# Runtime data - use K8s PVCs
+data/
+storage/
+models/
+milvus/
+
+# Git and cache
+.git
+.gitignore
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+
+# Docs and scratch (optional)
+*.md
+tp.txt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo

@@ -1,0 +1,29 @@
+# Environment and secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+*.egg
+venv/
+env/
+.venv/
+rag_api_env/
+
+# Local data and storage (do not commit; use K8s PVCs in prod)
+data/
+models/
+milvus/
+storage/
+judge_logs/
+*.db
+*.db-journal
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*.swo
