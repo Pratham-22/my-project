@@ -63,12 +63,15 @@ ENABLE_JUDGE = False           # Toggle judge on/off
 JUDGE_TIMEOUT_SECONDS = 30    # (future-proofing)
 JUDGE_LOG_DIR = "judge_logs"
 
+# Optional: use same LLM to refine RAG answer (clearer sentences, remove trailing junk)
+ENABLE_REFINER = True
+
 LLM_MODEL_NAME = "meta-llama/Llama-3.1-8B-Instruct"
 JUDGE_MODEL_NAME = "Qwen/Qwen2.5-3B-Instruct"
 
 LLM_CONTEXT_WINDOW = 8192  # Llama 3.1 8B supports 128K; 8K fits 5 chunks + prompt + response
-LLM_MAX_NEW_TOKENS = 280  # Sweet spot: enough to elaborate, not ramble
-LLM_TEMPERATURE = 0.15  # Slightly more natural, still focused
+LLM_MAX_NEW_TOKENS = 450  # Room for elaborative answers when user asks for detail
+LLM_TEMPERATURE = 0.22  # Softer, more natural tone while staying factual
 LLM_REPETITION_PENALTY = 1.35  # Reduce repetition without over-constraining
 LLM_NO_REPEAT_NGRAM_SIZE = 4   # Prevents repeating same 4-word phrases
 
@@ -93,8 +96,8 @@ LLM_DEVICE_MAP = "auto"
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
 
-# How many similar chunks to retrieve (4 = enough for summary, less chunk-dump)
-TOP_K_RETRIEVAL = 4
+# How many similar chunks to retrieve (more = richer context and more sources for elaborative answers)
+TOP_K_RETRIEVAL = 8
 
 # Verbose retrieval/response logs from LlamaIndex
 VERBOSE = False

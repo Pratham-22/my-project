@@ -453,6 +453,11 @@ header {
   border-radius: 16px;
   line-height: 1.6;
   animation: fadeIn 0.2s ease;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  word-break: break-word;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .bubble-wrap.user-msg .bubble {
@@ -477,7 +482,11 @@ header {
   box-shadow: var(--shadow);
   transition: box-shadow 0.2s;
   position: relative;
-  overflow: visible;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  word-break: break-word;
+  min-width: 0;
+  overflow: hidden;
 }
 .assistant:hover { box-shadow: var(--shadow-hover); }
 
@@ -525,6 +534,11 @@ header {
 .msg-wrap .assistant-content {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  word-break: break-word;
+  overflow: hidden;
 }
 
 .msg-wrap .action-buttons {
@@ -1234,7 +1248,7 @@ function createAssistantBubble(content, sources) {
     const panel = document.createElement('div');
     panel.className = 'sources-panel hidden';
     panel.innerHTML = '<h4>Sources</h4>' + sources.map(s =>
-      `<div class="source-item"><strong>${(s.source || 'Unknown').replace(/</g, '&lt;')}</strong>${s.score != null ? ` (${(s.score * 100).toFixed(1)}%)` : ''}<br><span style="color:#666">${(s.text || '').slice(0, 150).replace(/</g, '&lt;')}${(s.text || '').length > 150 ? '…' : ''}</span></div>`
+      `<div class="source-item"><strong>${(s.source || 'Unknown').replace(/</g, '&lt;')}</strong>${s.score != null ? ` (${(s.score * 100).toFixed(1)}%)` : ''}<br><span class="source-snippet" style="color:#666;white-space:pre-line">${(s.text || '').slice(0, 220).replace(/</g, '&lt;')}${(s.text || '').length > 220 ? '…' : ''}</span></div>`
     ).join('');
     
     btn.onclick = () => {
@@ -1331,7 +1345,7 @@ async function ask() {
         const panel = document.createElement('div');
         panel.className = 'sources-panel hidden';
         panel.innerHTML = '<h4>Sources</h4>' + sources.map(s =>
-          `<div class="source-item"><strong>${(s.source || 'Unknown').replace(/</g, '&lt;')}</strong>${s.score != null ? ` (${(s.score * 100).toFixed(1)}%)` : ''}<br><span style="color:#666">${(s.text || '').slice(0, 150).replace(/</g, '&lt;')}${(s.text || '').length > 150 ? '…' : ''}</span></div>`
+          `<div class="source-item"><strong>${(s.source || 'Unknown').replace(/</g, '&lt;')}</strong>${s.score != null ? ` (${(s.score * 100).toFixed(1)}%)` : ''}<br><span class="source-snippet" style="color:#666;white-space:pre-line">${(s.text || '').slice(0, 220).replace(/</g, '&lt;')}${(s.text || '').length > 220 ? '…' : ''}</span></div>`
         ).join('');
         const ts = wrap.querySelector('.msg-timestamp');
         wrap.insertBefore(panel, ts);

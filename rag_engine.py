@@ -18,7 +18,6 @@ from llama_index.core import (
     load_index_from_storage,
 )
 from llama_index.core.prompts import PromptTemplate
-from llama_index.vector_stores.milvus import MilvusVectorStore
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from llama_index.llms.huggingface import HuggingFaceLLM
 from llama_index.core.query_engine import RetrieverQueryEngine
@@ -44,13 +43,21 @@ NO_CONTEXT_REPLY = "I don't have information about that."
 
 TEXT_QA_TEMPLATE = (
     "Use ONLY the context below to answer the question.\n\n"
-    "If the answer is NOT in the context, reply with ONLY this exact sentence and nothing else: I don't have information about that.\n"
-    "Do NOT speculate, do NOT add examples (e.g. Pratham Books), do NOT explain why, do NOT say 'however' or 'since I am only supposed to'. Just that one sentence.\n\n"
-    "If the answer IS in the context, write 2-4 short, plain sentences. No bullet points, no file names, no percentages. "
-    "Start directly with the answer. No disclaimers, no sign-offs. End with a period.\n\n"
+    "If the answer is NOT in the context, reply with ONLY this exact sentence and nothing else: I don't have information about that.\n\n"
+    "If the answer IS in the context, write 2-5 clear sentences. Put a full stop (period) at the end of each sentence. Use proper punctuation (commas, periods). "
+    "Be direct and factual; include specific details (e.g. degrees, roles, projects) when they add value. "
+    "Do NOT write 'Period.', 'Elaborate?', or 'etc.' at the end. Do NOT end with '...'. "
+    "Do NOT add filler like 'which shows...' or 'especially considering...'. End with a single period.\n\n"
     "Context:\n{context_str}\n\n"
     "Question: {query_str}\n\n"
     "Answer: "
+)
+
+REFINER_PROMPT = (
+    "You are a grammar and style checker. Rewrite the following answer so that it is grammatically correct and reads naturally. "
+    "Keep all facts and meaning unchanged. Fix: grammar, verb tense, articles (a/an/the), subject-verb agreement, and word choice. "
+    "Use full stops only at the end of complete sentences (2-4 sentences total). Do NOT add periods after random words or in the middle of a clause (e.g. not 'to. His' or 'where. He' or 'He. Also'). "
+    "Remove: 'Period.', 'Elaborate?', filler, and trailing '...'. Output only the corrected answer, nothing else.\n\nAnswer to correct:\n{answer}\n\nCorrected answer:"
 )
 
 
@@ -59,14 +66,99 @@ def _preview_text(text: str, max_len: int = 200) -> str:
     return cleaned[:max_len] + "..." if len(cleaned) > max_len else cleaned
 
 
+def _format_source_preview(text: str, max_len: int = 220) -> str:
+    """Format chunk text for sources panel: add line breaks, separate sections, readable snippet."""
+    if not text:
+        return ""
+    import re
+    # Normalize whitespace first
+    t = " ".join(text.split())
+    # Replace || with " | " so contact info etc. is readable
+    t = re.sub(r"\s*\|\|\s*", " | ", t)
+    # Add newline before common section headers so they don't run into previous line
+    for label in ("EDUCATION", "EXPERIENCE", "PROJECTS", "SKILLS", "WORK ", "CONTACT", "The Ohio", "Master ", "Bachelor "):
+        t = re.sub(r"(\s)(" + re.escape(label) + r")", r"\1\n\2", t, flags=re.IGNORECASE)
+    # Add newline before bullet-like starts
+    t = re.sub(r"\s+•\s+", "\n• ", t)
+    t = re.sub(r"\s+-\s+([A-Z])", r"\n- \1", t)
+    # Collapse multiple newlines to one, strip
+    t = re.sub(r"\n+", "\n", t).strip()
+    return (t[:max_len] + "...") if len(t) > max_len else t
+
+
 def _clean_llm_response(text: str) -> str:
-    """Clean LLM response: strip fluff, cut ramble/source dumps, ensure one period."""
+    """Clean LLM response: strip fluff, artifacts, cut ramble/source dumps, ensure one period."""
     if not text:
         return text
     
     import re
     
     result = text.strip()
+    
+    # Strip XML/artifact sequences (e.g. ]]>]]>, CDATA tails)
+    result = re.sub(r'\s*\]\]\>(\s*\]\]\>)*\s*\.?\s*$', '', result)
+    result = re.sub(r'\s*\]\]\>.*$', '', result, flags=re.DOTALL)
+    result = result.strip()
+    
+    # Cut at ramble/sign-off phrases that often precede garbage
+    ramble_cut = re.search(
+        r'\b(so\s+let\s+us\s+move\s+forward|there\s+isn\'?t\s+much\s+left|anyway\s*\.{2,}|'
+        r'moving\s+on\s+now|that\s+is\s+all\s+(?:for\s+)?(?:now|here)|not\s+much\s+else\s+to\s+say)',
+        result, re.IGNORECASE
+    )
+    if ramble_cut and ramble_cut.start() > 20:
+        result = result[:ramble_cut.start()].strip()
+
+    # Strip trailing incomplete / meta phrases (e.g. "Etc Elaborate further please?")
+    result = re.sub(
+        r'\s*(?:Etc\.?|etc\.?)\s*(?:Elaborate\s+further\s*(?:please\s*)?\??|elaborate\s+further\s*(?:please\s*)?\??)\s*$',
+        '', result, flags=re.IGNORECASE
+    ).strip()
+    result = re.sub(r'\s+Elaborate\s+further\s*(?:please\s*)?\??\s*$', '', result, flags=re.IGNORECASE).strip()
+    # If the answer ends with a short meta question fragment (e.g. "Elaborate further?"), drop it
+    if result and result.rstrip().endswith('?'):
+        tail = result.rstrip()[-60:].strip()
+        if re.search(r'\b(etc\.?|elaborate\s+further|please\s*\??)\s*$', tail, re.IGNORECASE):
+            result = re.sub(r'\s*[.!?]\s*[^.!?]*\?\s*$', '.', result).strip()
+            if result and result[-1] != '.':
+                result = (result.rsplit('.', 1)[0].strip() + '.') if '.' in result else (result + '.')
+
+    # Cut at artificial filler / run-on (e.g. "which shows strong...", "especially considering...")
+    filler_cut = re.search(
+        r'\s+(?:which\s+shows\s+(?:strong\s+)?(?:foundation\s+)?|especially\s+considering\s+|'
+        r'indicating\s+accelerated\s+|throughout\s+(?:his|their|the)\s+(?:educational\s+)?journey\s+|'
+        r'required\s+for\s+advanced\s+studies\s+|so\s+far\s*\.{2,})',
+        result, re.IGNORECASE
+    )
+    if filler_cut and filler_cut.start() > 40:
+        result = result[:filler_cut.start()].strip()
+        # End at last complete sentence
+        last_p = max(result.rfind('.'), result.rfind('!'), result.rfind('?'))
+        if last_p > 20:
+            result = result[:last_p + 1].strip()
+
+    # Strip "Period." and "Elaborate?" anywhere (common artifacts)
+    result = re.sub(r'\s*\.\s*[Pp]eriod\.?\s*[Ee]laborate\??\s*$', '.', result).strip()
+    result = re.sub(r'\s+[Pp]eriod\.\s*$', '.', result).strip()
+    result = re.sub(r'\s+[Ee]laborate\??\s*$', '.', result).strip()
+    # Normalize trailing ellipses to single period
+    result = re.sub(r'\s*\.{2,}\s*$', '.', result).strip()
+
+    # Truncate at first long run of concatenated words (no space, 50+ chars) – keep prose before it
+    long_run = re.search(r'(?<=[\s.])([a-zA-Z]{50,})', result)
+    if long_run and long_run.start() > 30:
+        result = result[:long_run.start()].strip()
+        if result and result[-1] not in '.!?':
+            result = result.rsplit('.', 1)[0].strip()
+            if result:
+                result = result + '.'
+    
+    # Hard cap length: keep first N chars ending at last sentence (allow elaborative answers)
+    max_chars = 950
+    if len(result) > max_chars:
+        chunk = result[:max_chars]
+        last_sent = max(chunk.rfind('.'), chunk.rfind('!'), chunk.rfind('?'))
+        result = (chunk[:last_sent + 1].strip() if last_sent > max_chars // 2 else chunk.strip())
     
     # If LLM is saying "no context" / "not in document", replace with short standard reply
     no_context_phrases = [
@@ -188,6 +280,20 @@ def _clean_llm_response(text: str) -> str:
         r'\s+indicating they were peer reviewed\b',
         r'\s+hence validating their credibility\b',
         r'\s+further supporting claim above mentioned\b',
+        # Artifacts and sign-offs
+        r'\s*\]\]\>',
+        r'\s+so\s+let\s+us\s+move\s+forward\b',
+        r'\s+there\s+isn\'?t\s+much\s+left\b',
+        r'\s+anyway\s*\.{2,}\s*$',
+        r'\s+\.{2,}\s*$',
+        # Artificial filler
+        r'\s+which\s+shows\s+strong\b',
+        r'\s+especially\s+considering\b',
+        r'\s+indicating\s+accelerated\b',
+        r'\s+throughout\s+(?:his|their|the)\s+(?:educational\s+)?journey\b',
+        r'\s+required\s+for\s+advanced\s+studies\b',
+        r'\s+Period\.\s*',
+        r'\s+Elaborate\??\s*$',
     ]
     
     earliest_pos = len(result)
@@ -198,7 +304,7 @@ def _clean_llm_response(text: str) -> str:
     
     if earliest_pos < len(result):
         result = result[:earliest_pos].strip()
-    
+
     # Remove repeated sentences
     sentences = re.split(r'(?<=[.!?])\s+', result)
     seen = set()
@@ -211,6 +317,10 @@ def _clean_llm_response(text: str) -> str:
     result = ' '.join(unique)
     
     result = re.sub(r'\s+', ' ', result).strip()
+    # Normalize multiple periods / ellipses in the middle to single period + space
+    result = re.sub(r'\.\s*\.+\s*', '. ', result).strip()
+    # Remove blunt sign-off "Period." at the end (soften tone)
+    result = re.sub(r'\s+[Pp]eriod\.\s*$', '.', result).strip()
     
     # Ensure ends with exactly one period
     if result:
@@ -246,29 +356,11 @@ class RagEngine:
 
         print(f"[RagEngine] persist_dir = {self.persist_dir}")
 
-        # ---------------- Embeddings ----------------
-        self.embed_model = HuggingFaceEmbedding(
-            model_name=config.EMBEDDING_MODEL_NAME,
-            device=config.EMBEDDING_DEVICE,
-        )
+        # ---------------- Lazy load models ----------------
+        self.embed_model = None
+        self.llm = None
+        self._models_loaded = False
 
-        # ---------------- Generator LLM ----------------
-        self.llm = HuggingFaceLLM(
-            model_name=config.LLM_MODEL_NAME,
-            tokenizer_name=config.LLM_MODEL_NAME,
-            context_window=config.LLM_CONTEXT_WINDOW,
-            max_new_tokens=config.LLM_MAX_NEW_TOKENS,
-            generate_kwargs={
-                "temperature": config.LLM_TEMPERATURE,
-                "repetition_penalty": config.LLM_REPETITION_PENALTY,
-                "no_repeat_ngram_size": config.LLM_NO_REPEAT_NGRAM_SIZE,
-                "do_sample": config.LLM_TEMPERATURE > 0,
-            },
-            device_map=config.LLM_DEVICE_MAP,
-        )
-
-        Settings.embed_model = self.embed_model
-        Settings.llm = self.llm
         Settings.chunk_size = config.CHUNK_SIZE
         Settings.chunk_overlap = config.CHUNK_OVERLAP
 
@@ -317,16 +409,8 @@ class RagEngine:
             except Exception:
                 pass  # index may already exist
         else:
-            milvus_uri = config.MILVUS_URI
-            if milvus_uri.endswith(".db"):
-                milvus_uri = str(Path(milvus_uri).resolve())
-
-            vector_store = MilvusVectorStore(
-                uri=milvus_uri,
-                token=config.MILVUS_TOKEN or None,
-                collection_name=self.collection_name,
-                dim=config.EMBEDDING_DIM,
-                overwrite=self.rebuild_index,
+            raise ValueError(
+                "Only Qdrant vector store is supported. Set VECTOR_STORE=qdrant."
             )
 
         if self.rebuild_index and os.path.exists(self.persist_dir):
@@ -345,6 +429,8 @@ class RagEngine:
         docs = self._load_documents_from_db()
         storage = StorageContext.from_defaults(vector_store=vector_store)
 
+        if docs:
+            self._ensure_models_loaded()
         index = (
             VectorStoreIndex.from_documents(docs, storage_context=storage)
             if docs
@@ -354,6 +440,53 @@ class RagEngine:
         os.makedirs(self.persist_dir, exist_ok=True)
         index.storage_context.persist(self.persist_dir)
         return index
+
+    def _ensure_models_loaded(self) -> None:
+        if getattr(self, "_models_loaded", False):
+            return
+
+        print("[RagEngine] Lazy-loading embed + LLM models...")
+
+        # ---------------- Embeddings ----------------
+        self.embed_model = HuggingFaceEmbedding(
+            model_name=config.EMBEDDING_MODEL_NAME,
+            device=config.EMBEDDING_DEVICE,
+        )
+
+        # ---------------- Generator LLM ----------------
+        self.llm = HuggingFaceLLM(
+            model_name=config.LLM_MODEL_NAME,
+            tokenizer_name=config.LLM_MODEL_NAME,
+            context_window=config.LLM_CONTEXT_WINDOW,
+            max_new_tokens=config.LLM_MAX_NEW_TOKENS,
+            generate_kwargs={
+                "temperature": config.LLM_TEMPERATURE,
+                "repetition_penalty": config.LLM_REPETITION_PENALTY,
+                "no_repeat_ngram_size": config.LLM_NO_REPEAT_NGRAM_SIZE,
+                "do_sample": config.LLM_TEMPERATURE > 0,
+            },
+            device_map=config.LLM_DEVICE_MAP,
+        )
+
+        Settings.embed_model = self.embed_model
+        Settings.llm = self.llm
+
+        self._models_loaded = True
+        print("[RagEngine] Models loaded")
+
+    def _refine_answer(self, answer: str) -> Optional[str]:
+        """Optional second LLM pass to polish formatting and remove trailing junk."""
+        if not answer or not self.llm:
+            return None
+        try:
+            prompt = REFINER_PROMPT.format(answer=answer)
+            resp = self.llm.complete(prompt)
+            out = getattr(resp, "text", None) or (getattr(resp, "message", None) and getattr(resp.message, "content", None))
+            if out and isinstance(out, str):
+                return out.strip()
+        except Exception as e:
+            print(f"[RagEngine] Refiner step failed: {e}")
+        return None
 
     # ------------------------------------------------------------------
     # DB loading
@@ -367,6 +500,7 @@ class RagEngine:
         Stream answer tokens for a given user + question.
         Intended for FastAPI StreamingResponse.
         """
+        self._ensure_models_loaded()
 
         filters = MetadataFilters(
             filters=[ExactMatchFilter(key="user_id", value=str(user_id))]
@@ -473,6 +607,7 @@ class RagEngine:
         question: str,
         include_sources: bool = True,
     ) -> Dict[str, Any]:
+        self._ensure_models_loaded()
 
         filters = MetadataFilters(
             filters=[ExactMatchFilter(key="user_id", value=str(user_id))]
@@ -495,13 +630,18 @@ class RagEngine:
         # Clean the response to remove verbose/template artifacts
         raw_answer = str(response)
         cleaned_answer = _clean_llm_response(raw_answer)
+        # Optional: second LLM pass to refine formatting and remove trailing junk
+        if getattr(config, "ENABLE_REFINER", False) and cleaned_answer and cleaned_answer != NO_CONTEXT_REPLY:
+            refined = self._refine_answer(cleaned_answer)
+            if refined and len(refined) > 20 and len(refined) < len(cleaned_answer) * 2:
+                cleaned_answer = _clean_llm_response(refined)
         result: Dict[str, Any] = {"answer": cleaned_answer}
 
         # ---------------- Sources ----------------
         if include_sources:
             result["sources"] = [
                 {
-                    "text": _preview_text(n.text),
+                    "text": _format_source_preview(n.text),
                     "source": n.metadata.get("source", "Unknown"),
                     "score": getattr(n, "score", None),
                 }
@@ -531,6 +671,7 @@ class RagEngine:
     # ------------------------------------------------------------------
 
     def add_document_from_path(self, file_path: str, user_id: int, doc_id: int):
+        self._ensure_models_loaded()
         path = Path(file_path)
         if not path.exists():
             return
@@ -561,12 +702,12 @@ class RagEngine:
         self.index.storage_context.persist(self.persist_dir)
 
     def delete_document(self, doc_id: int) -> None:
-        """Remove document from Milvus vector store and persist."""
+        """Remove document from vector store and persist."""
         try:
             self.index.delete_ref_doc(str(doc_id), delete_from_docstore=True)
             self.index.storage_context.persist(self.persist_dir)
         except Exception as e:
-            print(f"[RagEngine] Error deleting doc {doc_id} from Milvus: {e}")
+            print(f"[RagEngine] Error deleting doc {doc_id}: {e}")
 
     def list_sources(self, user_id: Optional[int] = None) -> List[str]:
         """

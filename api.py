@@ -66,17 +66,10 @@ def health():
 
 @app.get("/ready")
 def ready():
-    """Readiness probe - is the app ready to serve traffic?"""
+    """Readiness probe - app can accept traffic; RAG loads on first query/upload."""
     try:
-        # Check DB connection
         with SessionLocal() as db:
             db.execute("SELECT 1")
-        # Check RAG engine loaded
-        if rag is None:
-            return JSONResponse(
-                status_code=503,
-                content={"status": "not ready", "reason": "RAG engine not initialized"}
-            )
         return {"status": "ready"}
     except Exception as e:
         logger.error(f"Readiness check failed: {e}")
@@ -113,8 +106,17 @@ def chat_page(user_id: int):
 # ---------------- DB ----------------
 Base.metadata.create_all(bind=engine)
 
-# ---------------- RAG ----------------
-rag = RagEngine()
+# ---------------- RAG (lazy load for K8s - no model load until first query/upload) ----------------
+_rag: Optional[RagEngine] = None
+
+
+def get_rag() -> RagEngine:
+    """Create RagEngine on first use so pod startup stays light; models load on first query/upload."""
+    global _rag
+    if _rag is None:
+        _rag = RagEngine()
+    return _rag
+
 
 # ---------------- Users ----------------
 @app.get("/users")
@@ -185,7 +187,7 @@ def delete_user(uid: int):
         # Delete from vector store
         for doc_id in doc_ids:
             try:
-                rag.delete_document(doc_id)
+                get_rag().delete_document(doc_id)
             except Exception as e:
                 logger.warning(f"Failed to delete document {doc_id} from vector store: {e}")
 
@@ -243,7 +245,7 @@ async def upload_document(uid: int, file: UploadFile = File(...)):
 
         # Index document in RAG engine
         try:
-            rag.add_document_from_path(path, uid, doc_id)
+            get_rag().add_document_from_path(path, uid, doc_id)
             with SessionLocal() as db:
                 doc_record = db.query(DocumentRecord).filter_by(id=doc_id).first()
                 if doc_record:
@@ -286,7 +288,7 @@ def delete_document(uid: int, doc_id: int):
 
         # Delete from vector store
         try:
-            rag.delete_document(doc_id)
+            get_rag().delete_document(doc_id)
         except Exception as e:
             logger.warning(f"Failed to delete document {doc_id} from vector store: {e}")
 
@@ -309,7 +311,7 @@ def query_stream(uid: int, payload: QueryRequest):
     def stream() -> Generator[str, None, None]:
         try:
             time.sleep(0.3)
-            result = rag.answer(uid, question, include_sources=True)
+            result = get_rag().answer(uid, question, include_sources=True)
             answer = result.get("answer", "")
 
             if not answer:

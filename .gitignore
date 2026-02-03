@@ -1,6 +1,9 @@
 # Environment and secrets
 .env
 
+# Scratch / local notes (do not commit)
+tp.txt
+
 # Python
 __pycache__/
 *.py[cod]

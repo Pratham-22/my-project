@@ -1,38 +1,31 @@
-# Web framework
+# Web
 fastapi==0.109.0
 uvicorn[standard]==0.27.0
 python-multipart==0.0.6
 
-# Database
+# DB
 sqlalchemy==2.0.25
-psycopg2-binary==2.9.9  # PostgreSQL (Supabase)
-
-# Environment
+psycopg2-binary==2.9.9
 python-dotenv==1.0.0
 
-# LlamaIndex core
-llama-index==0.10.11
-llama-index-core==0.10.11
+# LlamaIndex (0.11.x for transformers 4.45+ Llama 3.2 support)
+llama-index==0.11.0
 
-# LLM
-llama-index-llms-huggingface==0.1.3
-transformers==4.37.2
-torch==2.1.2  # CUDA 12.1 compatible
+# HuggingFace stack — Llama 3.2 compatible (rope_scaling fix in transformers>=4.44)
+transformers==4.45.0
+huggingface-hub==0.23.2
 accelerate==0.26.1
+llama-index-llms-huggingface==0.3.3
+llama-index-embeddings-huggingface==0.3.0
+sentence-transformers>=2.6.1
 
-# Embeddings
-llama-index-embeddings-huggingface==0.1.4
-sentence-transformers==2.3.1
-
-# Vector stores
-llama-index-vector-stores-qdrant==0.2.8
+# Vector store (0.3.x for llama-index-core 0.11)
+llama-index-vector-stores-qdrant>=0.3.0
 qdrant-client==1.7.3
-llama-index-vector-stores-milvus==0.1.6  # Optional: if keeping Milvus support
-pymilvus==2.3.5  # Optional
 
-# Document processing
-PyMuPDF==1.23.21  # PDF support
+# Docs
+PyMuPDF==1.23.21
 pypdf==4.0.1
 
-# Utilities
-pydantic==2.5.3
+# Utils
+pydantic>=2.5.3
